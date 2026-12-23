@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         PTA 拼题智能答题助手
 // @namespace    https://github.com/nujzy
-// @version      1.0.6
-// @description  PTA平台自动答题插件，支持自动答题并跳转下一题，动态获取模型列表。兼容OpenAI风格API（硅基流动、DeepSeek等）。【本地拟人增强版 v1.0.6：全逐字符输入 + 随机停顿 + 随机等待；修复停止按钮中断；修复一键答题重复触发导致两路输入字符交错敲乱代码；已移除自动更新地址，不会被官方版覆盖】
+// @version      1.0.7
+// @description  PTA平台自动答题插件，支持自动答题并跳转下一题，动态获取模型列表。兼容OpenAI风格API（硅基流动、DeepSeek等）。【本地拟人增强版 v1.0.7：全逐字符输入 + 随机停顿 + 随机等待；停止按钮即时中断；一键答题防并发；打开PTA页面默认隐藏面板，按 Ctrl+Shift+A 才显示；已移除自动更新地址，不会被官方版覆盖】
 // @author       weishijie-detail & nujzy 
 // @match        https://pintia.cn/*
 // @match        https://www.pintia.cn/*
@@ -654,10 +654,11 @@
         init() {
             this.injectStyles();
             this.createContainer();
+            this.hide(); // 打开 PTA 页面时默认隐藏面板，等用户按快捷键再显示
             this.bindEvents();
             this.loadConfig();
-            this.log('PTA 智能答题助手 v2.1.2 已加载', 'info');
-            this.log('快捷键: Ctrl+Shift+A 打开/关闭面板', 'info');
+            this.log('PTA 智能答题助手 v1.0.7 已加载', 'info');
+            this.log('面板默认隐藏，按 Ctrl+Shift+A 打开/关闭面板', 'info');
         },
 
         injectStyles() {
