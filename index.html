@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PTA 拼题智能答题助手 · 本地部署页</title>
+<style>
+  :root{
+    --bg:#0f1420; --card:#171e2e; --card2:#1d2639; --line:#2a3550;
+    --text:#e8edf7; --muted:#93a0b8; --accent:#4f8cff; --accent2:#7c5cff;
+    --ok:#2fd08a; --warn:#ffb454; --radius:14px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:radial-gradient(1200px 600px at 15% -10%,#1c2a4a 0%,var(--bg) 55%) fixed;
+    color:var(--text);font-family:"Microsoft YaHei","PingFang SC","Segoe UI",system-ui,sans-serif;line-height:1.65}
+  .wrap{max-width:920px;margin:0 auto;padding:36px 22px 56px}
+  .badge{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:var(--muted);
+    border:1px solid var(--line);border-radius:999px;padding:4px 12px;background:rgba(255,255,255,.02)}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 10px var(--ok)}
+  h1{font-size:30px;margin:16px 0 6px;letter-spacing:.5px}
+  .sub{color:var(--muted);margin:0 0 22px;font-size:14.5px}
+  .sub a{color:#9db9ff}
+  .hero{background:linear-gradient(135deg,rgba(79,140,255,.16),rgba(124,92,255,.12));
+    border:1px solid var(--line);border-radius:var(--radius);padding:20px 22px;display:flex;flex-wrap:wrap;
+    gap:14px;align-items:center;justify-content:space-between}
+  .hero h2{margin:0;font-size:18px}
+  .hero p{margin:4px 0 0;color:var(--muted);font-size:13.5px}
+  .btn{display:inline-flex;align-items:center;gap:8px;text-decoration:none;border-radius:10px;padding:12px 20px;
+    font-size:15px;font-weight:600;transition:.18s;border:1px solid transparent;cursor:pointer}
+  .btn-primary{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;
+    box-shadow:0 8px 24px rgba(79,140,255,.35)}
+  .btn-primary:hover{transform:translateY(-1px);box-shadow:0 12px 28px rgba(79,140,255,.45)}
+  .btn-ghost{background:var(--card2);color:var(--text);border-color:var(--line)}
+  .btn-ghost:hover{border-color:#4f8cff}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:18px}
+  @media(max-width:720px){.grid{grid-template-columns:1fr}}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px}
+  .card h3{margin:0 0 10px;font-size:15.5px;display:flex;align-items:center;gap:8px}
+  .step{display:inline-flex;width:22px;height:22px;border-radius:50%;background:rgba(79,140,255,.2);
+    color:#9db9ff;font-size:12px;align-items:center;justify-content:center;font-weight:700;flex:none}
+  .card p,.card li{font-size:13.6px;color:#c3cde0}
+  .card ol,.card ul{margin:6px 0 0;padding-left:20px}
+  .card li{margin:4px 0}
+  code{background:#0c1220;border:1px solid var(--line);border-radius:6px;padding:1px 7px;font-size:12.8px;
+    color:#a8c7ff;font-family:Consolas,"Cascadia Code",monospace}
+  kbd{background:#0c1220;border:1px solid var(--line);border-bottom-width:2px;border-radius:6px;padding:1px 7px;
+    font-size:12.5px;color:#ffd28a;font-family:Consolas,monospace}
+  .pill{display:inline-block;background:var(--card2);border:1px solid var(--line);border-radius:999px;
+    padding:2px 11px;font-size:12.5px;color:#c3cde0;margin:3px 6px 3px 0}
+  .note{margin-top:18px;border-left:3px solid var(--warn);background:rgba(255,180,84,.08);
+    border-radius:0 10px 10px 0;padding:12px 16px;font-size:13px;color:#e6d3b3}
+  .note b{color:var(--warn)}
+  .foot{margin-top:26px;color:#6f7d96;font-size:12.5px;text-align:center}
+  a{color:#9db9ff}
+  .kv{width:100%;border-collapse:collapse;font-size:13px;margin-top:6px}
+  .kv td{padding:5px 0;border-bottom:1px dashed #24304a;vertical-align:top}
+  .kv td:first-child{color:var(--muted);width:92px;white-space:nowrap}
+  .kv tr:last-child td{border-bottom:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <span class="badge"><span class="dot"></span> 本地服务运行中 · 127.0.0.1:8977 · 本地拟人增强版 v1.0.6（一键答题防重复触发）</span>
+  <h1>PTA 拼题智能答题助手</h1>
+  <p class="sub">原生 JavaScript 用户脚本，适配篡改猴（Tampermonkey） · 基于
+    <a href="https://github.com/nujzy/pta-auto-anwser" target="_blank" rel="noreferrer">github.com/nujzy/pta-auto-anwser</a>（MIT）· 本地拟人增强版（2026-12-16）</p>
+
+  <div class="hero">
+    <div>
+      <h2>① 把脚本装进篡改猴（已装旧版则点此更新）</h2>
+      <p>本机 Edge 已安装篡改猴 5.5.1。点击右侧按钮 → 在篡改猴安装页点「安装 / 更新」即可（v1.0.6 会替换掉旧版：修复「一键答题」重复触发导致两路输入字符交错、代码被敲乱的问题）。</p>
+      <p style="margin-top:10px;font-size:13px;opacity:.8">安装 / 更新完成后，篡改猴会自动关闭这个安装标签页。按钮已设为<b>在新标签页打开</b>，这样只会关掉安装页，不会把当前窗口 / 浏览器一起带走；更新完回到原来的 PTA 标签页按 <kbd>F5</kbd> 刷新即可。</p>
+    </div>
+    <a class="btn btn-primary" href="auto-anwser.user.js" target="_blank" rel="noopener">⬇ 安装 / 更新 auto-anwser.user.js</a>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h3><span class="step">2</span>打开 PTA 并唤醒面板</h3>
+      <p>进入任意题目页面后，按 <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>A</kbd> 调出助手面板。</p>
+      <p style="margin-top:12px">
+        <a class="btn btn-ghost" href="https://pintia.cn/problem-sets" target="_blank" rel="noreferrer">↗ 打开 PTA 题库（pintia.cn）</a>
+      </p>
+    </div>
+
+    <div class="card">
+      <h3><span class="step">3</span>填写模型配置</h3>
+      <ol>
+        <li>在 <b>⚙️ 配置</b> 里选择服务商（或手填 Base URL）</li>
+        <li>填入你的 <code>API Key</code></li>
+        <li>点 <b>🔄 获取模型列表</b> 并选择模型</li>
+        <li>点底部 <b>💾 保存配置</b></li>
+      </ol>
+    </div>
+
+    <div class="card">
+      <h3><span class="step">4</span>开始全自动答题</h3>
+      <p>切到 <b>📝 答题</b> 面板，点击 <b>▶️ 开始自动</b>：分析 → 生成 → 填入 → 提交 → 自动跳转下一题。</p>
+      <p style="margin-top:8px;color:var(--muted)">支持函数题、编程题；自动识别当前所选语言（C / C++ / Java / Python 等）。</p>
+    </div>
+
+    <div class="card">
+      <h3>🧩 内置服务商预设（OpenAI 风格 API）</h3>
+      <div>
+        <span class="pill">硅基流动</span><span class="pill">DeepSeek 官方</span><span class="pill">OpenAI</span>
+        <span class="pill">阿里云百炼</span><span class="pill">智谱 AI</span><span class="pill">自定义 Base URL</span>
+      </div>
+      <p style="margin-top:10px;color:var(--muted)">脚本通过 <code>GM_xmlhttpRequest</code> 直连你填写的 API 地址，API Key 由篡改猴保存在本机浏览器存储中。</p>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:16px">
+    <h3>📦 本地部署信息</h3>
+    <table class="kv">
+      <tr><td>本地目录</td><td><code>E:\pta-auto-anwser</code></td></tr>
+      <tr><td>脚本文件</td><td><code>auto-anwser.user.js</code>（2728 行，约 119 KB，v1.0.6 拟人增强版）</td></tr>
+      <tr><td>并发保护</td><td>v1.0.6：「一键答题」执行期间按钮禁用并加单飞锁（重复点击/与开始自动同时触发都会被忽略），<code>fillAnswer</code> 同一时间只允许一路输入；CodeMirror 6 输入完成后多次校验校准，防止异步回写覆盖。修复此前两路逐字输入同时进行导致字符交错、代码被敲乱的问题。</td></tr>
+      <tr><td>拟人增强</td><td><b>全逐字符输入</b>：填空题按字符逐个敲入，代码题（Monaco / ACE / CodeMirror 5·6 / textarea / contenteditable）每个字符单独一次输入，不再合并成多字符小块；字间随机停顿 + 标点/换行加停 + 填答与提交前随机等待。默认节奏：每字 <b>60~160ms</b>（代码 ×0.65），换行多停 150~380ms，标点 40~260ms，填答基准 2500ms、提交基准 4000ms（随机 ×0.9~1.6）。</td></tr>
+      <tr><td>停止修复</td><td>v1.0.5：点「停止」后立即中断正在进行的逐字输入、随机等待与正在等待响应的大模型请求（请求会被 abort），不再继续提交或跳下一题；停止后立刻再点「开始」也不会出现两套流程并行。</td></tr>
+      <tr><td>防覆盖</td><td>本地版已<b>移除</b> <code>@updateURL</code> / <code>@downloadURL</code>，篡改猴不会再从 GitHub 拉取原版覆盖；原版备份在 <code>_原始版\auto-anwser.user.js</code>（需手动回退时使用）。</td></tr>
+      <tr><td>本地地址</td><td><code>http://127.0.0.1:8977/</code>（由 <code>启动.bat</code> 拉起，关闭最小化的服务窗口即停止）</td></tr>
+      <tr><td>备用安装</td><td><a href="auto-anwser.user.js" target="_blank" rel="noopener">本地脚本</a>（以此为准）· <a href="https://raw.githubusercontent.com/nujzy/pta-auto-anwser/main/auto-anwser.user.js" target="_blank" rel="noreferrer">GitHub 原版 v1.0.1</a>（不含拟人改动）</td></tr>
+    </table>
+  </div>
+
+  <div class="note">
+    <b>⚠️ 使用须知：</b>本项目仅供学术研究与个人学习交流，请勿用于任何正式考试或违规作弊行为。脚本会代替你向大模型发送题目内容，请勿在含敏感信息的页面上使用；API 调用产生的费用由你的模型服务商计费。
+  </div>
+
+  <p class="foot">本地部署页 · 仅为 <code>.user.js</code> 提供安装入口，不含任何后台上传。</p>
+</div>
+</body>
+</html>

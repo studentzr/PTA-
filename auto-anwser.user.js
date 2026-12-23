@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         PTA 拼题智能答题助手
 // @namespace    https://github.com/nujzy
-// @version      1.0.1
-// @description  PTA平台自动答题插件，支持自动答题并跳转下一题，动态获取模型列表。兼容OpenAI风格API（硅基流动、DeepSeek等）
+// @version      1.0.6
+// @description  PTA平台自动答题插件，支持自动答题并跳转下一题，动态获取模型列表。兼容OpenAI风格API（硅基流动、DeepSeek等）。【本地拟人增强版 v1.0.6：全逐字符输入 + 随机停顿 + 随机等待；修复停止按钮中断；修复一键答题重复触发导致两路输入字符交错敲乱代码；已移除自动更新地址，不会被官方版覆盖】
 // @author       weishijie-detail & nujzy 
 // @match        https://pintia.cn/*
 // @match        https://www.pintia.cn/*
@@ -14,8 +14,7 @@
 // @connect      *
 // @run-at       document-end
 // @license      MIT
-// @downloadURL https://raw.githubusercontent.com/nujzy/pta-auto-anwser/main/auto-anwser.user.js
-// @updateURL https://raw.githubusercontent.com/nujzy/pta-auto-anwser/main/auto-anwser.user.js
+// 本地拟人增强版（2026-12-16）：刻意移除 @downloadURL / @updateURL，篡改猴不会再从 GitHub 拉取原版覆盖本地改动。
 // ==/UserScript==
 
 (function() {
@@ -33,11 +32,150 @@
             maxTokens: GM_getValue('maxTokens', 4096),
             autoSubmit: GM_getValue('autoSubmit', true),
             autoNext: GM_getValue('autoNext', true),
-            delay: GM_getValue('delay', 1000),
-            submitDelay: GM_getValue('submitDelay', 2000)
+            delay: GM_getValue('delay', 2500),
+            submitDelay: GM_getValue('submitDelay', 4000),
+            humanMode: GM_getValue('humanMode', true),
+            typingMin: GM_getValue('typingMin', 60),
+            typingMax: GM_getValue('typingMax', 160)
         }),
         saveAll: (config) => {
             Object.keys(config).forEach(key => GM_setValue(key, config[key]));
+        }
+    };
+
+    // v1.0.3 节奏迁移（只执行一次）：把 v1.0.2 偏快的节奏调慢为更接近真人的速度；
+    // 迁移后用户仍可在面板里自由改快/改慢，改过之后不会再次被覆盖。
+    const SPEED_REV = 3;
+    if (parseInt(GM_getValue('speedRev', 0), 10) < SPEED_REV) {
+        GM_setValue('typingMin', 60);
+        GM_setValue('typingMax', 160);
+        GM_setValue('delay', 2500);
+        GM_setValue('submitDelay', 4000);
+        GM_setValue('speedRev', SPEED_REV);
+    }
+
+    // ==================== 运行中断控制（停止按钮 / 菜单停止共用） ====================
+    // 每次「开始自动答题」会领一个 token；用户点「停止」后 token 归零并标记 stopped。
+    // 打字循环、等待、网络请求、各层 try/catch 都通过它判断是否已被中断，抛出 StopError 立即退出，
+    // 不会再出现“点了停止还在继续打字/提交/跳下一题”的情况。
+    class StopError extends Error {
+        constructor() {
+            super('已停止自动答题');
+            this.name = 'StopError';
+        }
+    }
+
+    const RunCtl = {
+        seq: 0,
+        token: 0,       // 0 表示当前没有自动答题流程在运行
+        stopped: false,
+        begin() {
+            this.seq += 1;
+            this.token = this.seq;
+            this.stopped = false;
+            return this.token;
+        },
+        cancel() {
+            if (this.token) this.stopped = true;
+            this.token = 0;
+        },
+        // 流程自然结束（非用户点停止）
+        end() {
+            this.token = 0;
+            this.stopped = false;
+        },
+        // 只有在一个正在运行的自动答题流程内（token !== 0）才受“停止”控制；
+        // 手动「一键答题」等流程 token 为 0，不受影响。
+        isCancelled(token) {
+            if (!token) return false;
+            return this.stopped || this.token !== token;
+        },
+        check(token) {
+            if (this.isCancelled(token)) throw new StopError();
+        }
+    };
+
+    // ==================== 拟人化输入工具（本地增强） ====================
+    const Human = {
+        rand(min, max) {
+            const lo = Math.min(min, max);
+            const hi = Math.max(min, max);
+            return Math.floor(Math.random() * (hi - lo + 1)) + lo;
+        },
+        // 可中断等待：按 40ms 切片，处于自动答题流程中且用户点了「停止」时立即抛出 StopError
+        async sleep(ms) {
+            const token = RunCtl.token;
+            let left = Math.max(0, Math.round(ms || 0));
+            while (left > 0) {
+                RunCtl.check(token);
+                const step = Math.min(left, 40);
+                await new Promise(resolve => setTimeout(resolve, step));
+                left -= step;
+            }
+            RunCtl.check(token);
+        },
+        enabled() {
+            return !!Config.get('humanMode', true);
+        },
+        // 以 base 为基准的随机等待（0.8x ~ 1.45x）
+        async pause(base, factor = 1) {
+            const raw = Math.round((base || 0) * factor * (0.85 + Math.random() * 0.7));
+            const ms = Math.max(0, raw);
+            if (ms > 0) await this.sleep(ms);
+            return ms;
+        },
+        limits() {
+            let min = parseInt(Config.get('typingMin', 60), 10);
+            let max = parseInt(Config.get('typingMax', 160), 10);
+            if (!Number.isFinite(min) || min < 0) min = 60;
+            if (!Number.isFinite(max) || max <= min) max = min + 100;
+            return { min, max };
+        },
+        // 单个字符的敲击耗时：基础随机 + 换行/标点造成的自然停顿
+        charDelay(ch, factor = 1) {
+            const { min, max } = this.limits();
+            let d = this.rand(min, max) * factor;
+            if (ch === '\n') d += this.rand(150, 380);
+            else if ('{};:'.includes(ch)) d += this.rand(90, 260);
+            else if (',.)]'.includes(ch)) d += this.rand(40, 120);
+            return Math.round(d);
+        },
+        // 单个字符的敲击耗时（逐字符输入时即每次输入的间隔）
+        chunkDelay(chunk, factor = 1) {
+            let wait = 0;
+            for (const c of chunk) wait += this.charDelay(c, factor);
+            return Math.max(10, Math.round(wait));
+        },
+        // 把文本切成“一次敲一个字符”的小块（逐字符输入，不再合并成多字符小块）
+        splitChunks(text) {
+            return Array.from(String(text));
+        },
+        // 逐字敲入 input / textarea，带原生 setter 兜底以保持 React 状态同步
+        async typeIntoInput(element, text, factor = 1) {
+            const isTextarea = element.tagName.toLowerCase() === 'textarea';
+            const proto = isTextarea ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+            const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+            const chars = Array.from(String(text));
+            let typed = '';
+            let useExec = true;
+            const runToken = RunCtl.token;
+            for (const ch of chars) {
+                RunCtl.check(runToken);
+                if (useExec) {
+                    let ok = false;
+                    try { ok = document.execCommand('insertText', false, ch); } catch (e) { ok = false; }
+                    if (!ok) useExec = false;
+                }
+                typed += ch;
+                if (!useExec) {
+                    if (nativeSetter) nativeSetter.call(element, typed);
+                    else element.value = typed;
+                    element.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+                }
+                const d = this.charDelay(ch, factor);
+                if (d > 0) await this.sleep(d);
+            }
+            return typed;
         }
     };
 
@@ -597,6 +735,23 @@
                                 </label>
                             </div>
                             <div class="pta-toggle">
+                                <span class="pta-toggle-label">拟人输入（逐字符敲入 + 随机停顿）</span>
+                                <label class="pta-switch">
+                                    <input type="checkbox" id="pta-humanmode" checked>
+                                    <span class="pta-slider"></span>
+                                </label>
+                            </div>
+                            <div class="pta-row">
+                                <div class="pta-form-group">
+                                    <label class="pta-label">每字间隔下限 (ms)</label>
+                                    <input type="number" class="pta-input" id="pta-typingmin" min="0" max="800" step="5" value="60">
+                                </div>
+                                <div class="pta-form-group">
+                                    <label class="pta-label">每字间隔上限 (ms)</label>
+                                    <input type="number" class="pta-input" id="pta-typingmax" min="1" max="1600" step="5" value="160">
+                                </div>
+                            </div>
+                            <div class="pta-toggle">
                                 <span class="pta-toggle-label">自动跳转下一题</span>
                                 <label class="pta-switch">
                                     <input type="checkbox" id="pta-autonext" checked>
@@ -606,11 +761,11 @@
                             <div class="pta-row">
                                 <div class="pta-form-group">
                                     <label class="pta-label">填答延迟 (ms)</label>
-                                    <input type="number" class="pta-input" id="pta-delay" min="0" max="5000" step="100" value="1000">
+                                    <input type="number" class="pta-input" id="pta-delay" min="0" max="5000" step="100" value="2500">
                                 </div>
                                 <div class="pta-form-group">
                                     <label class="pta-label">提交延迟 (ms)</label>
-                                    <input type="number" class="pta-input" id="pta-submitdelay" min="0" max="10000" step="500" value="2000">
+                                    <input type="number" class="pta-input" id="pta-submitdelay" min="0" max="10000" step="500" value="4000">
                                 </div>
                             </div>
                         </div>
@@ -884,6 +1039,9 @@
             this.container.querySelector('#pta-autonext').checked = config.autoNext;
             this.container.querySelector('#pta-delay').value = config.delay;
             this.container.querySelector('#pta-submitdelay').value = config.submitDelay;
+            this.container.querySelector('#pta-humanmode').checked = config.humanMode !== false;
+            this.container.querySelector('#pta-typingmin').value = config.typingMin;
+            this.container.querySelector('#pta-typingmax').value = config.typingMax;
 
             this.checkFetchButton();
         },
@@ -898,8 +1056,12 @@
                 autoSubmit: this.container.querySelector('#pta-autosubmit').checked,
                 autoNext: this.container.querySelector('#pta-autonext').checked,
                 delay: parseInt(this.container.querySelector('#pta-delay').value),
-                submitDelay: parseInt(this.container.querySelector('#pta-submitdelay').value)
+                submitDelay: parseInt(this.container.querySelector('#pta-submitdelay').value),
+                humanMode: this.container.querySelector('#pta-humanmode').checked,
+                typingMin: Math.max(0, parseInt(this.container.querySelector('#pta-typingmin').value, 10) || 0),
+                typingMax: Math.max(1, parseInt(this.container.querySelector('#pta-typingmax').value, 10) || 160)
             };
+            if (config.typingMax <= config.typingMin) config.typingMax = config.typingMin + 40;
 
             if (!config.baseURL || !config.apiKey || !config.model) {
                 this.log('请填写完整的 API 配置信息', 'error');
@@ -1038,7 +1200,7 @@
             };
 
             return new Promise((resolve, reject) => {
-                GM_xmlhttpRequest({
+                this.activeRequest = GM_xmlhttpRequest({
                     method: 'POST',
                     url: url,
                     headers: {
@@ -1089,6 +1251,16 @@
                     onabort: () => reject(new Error('请求被中止'))
                 });
             });
+        },
+
+        // 中断当前正在等待响应的对话请求（「停止」时调用）
+        abortActive() {
+            try {
+                if (this.activeRequest && typeof this.activeRequest.abort === 'function') {
+                    this.activeRequest.abort();
+                }
+            } catch (e) { /* 忽略 */ }
+            this.activeRequest = null;
         },
 
         async fetchModels(baseUrl, apiKey) {
@@ -1422,6 +1594,8 @@
     // ==================== 答题管理器 ====================
     const AnswerManager = {
         currentAnswer: null,
+        busy: false,     // 「一键答题」整条流程（生成 + 等待 + 填入）进行中
+        typing: false,   // 正在往页面输入答案；防止两次输入同时进行导致字符交错
 
         forceReactSync(element, value) {
             // 1. 获取原生 setter
@@ -1483,6 +1657,12 @@
                 setTimeout(() => UIManager.hideProgress(), 1000);
                 return this.currentAnswer;
             } catch (error) {
+                // 用户点了「停止」被中断：不当成报错处理
+                if ((error && error.name === 'StopError') || /请求被中止/.test(error && error.message || '') || RunCtl.stopped) {
+                    UIManager.log('已停止，本次答案生成被中断', 'info');
+                    UIManager.hideProgress();
+                    return null;
+                }
                 UIManager.log('生成答案失败: ' + error.message, 'error');
                 UIManager.updateStatus('生成失败: ' + error.message, 'error');
                 UIManager.hideProgress();
@@ -1491,26 +1671,44 @@
         },
 
         async generateAndFillAnswer() {
-            // 先生成答案
-            const answer = await this.generateAnswer();
-            if (!answer) {
+            // 单飞保护：重复点击「一键答题」/ 自动答题运行中点击 → 会出现两路输入同时打字，字符互相交错把代码敲乱
+            if (this.busy) {
+                UIManager.log('「一键答题」正在执行中，已忽略重复点击', 'warn');
                 return null;
             }
-
-            // 获取配置
-            const config = Config.getAll();
-
-            // 如果开启了自动提交，则填入答案
-            if (config.autoSubmit) {
-                const delay = config.delay || 1000;
-                UIManager.log(`等待 ${delay}ms 后填入答案...`, 'info');
-                await this.wait(delay);
-                await this.fillAnswer();
-            } else {
-                UIManager.log('自动提交已关闭，请手动点击填入答案', 'info');
+            if (AutoAnswerManager.isRunning || RunCtl.token !== 0) {
+                UIManager.log('自动连续答题正在运行，请先点「停止」再使用一键答题', 'warn');
+                return null;
             }
+            this.busy = true;
+            UIManager.setAnswerButtonEnabled(false);
+            try {
+                // 先生成答案
+                const answer = await this.generateAnswer();
+                if (!answer) {
+                    return null;
+                }
 
-            return answer;
+                // 获取配置
+                const config = Config.getAll();
+
+                // 如果开启了自动提交，则填入答案
+                if (config.autoSubmit) {
+                    const delay = config.delay || 1000;
+                    let waitMs = delay;
+                    if (Human.enabled()) waitMs = Math.round(delay * (0.9 + Math.random() * 0.7));
+                    UIManager.log(`等待 ${waitMs}ms 后填入答案...`, 'info');
+                    await this.wait(waitMs);
+                    await this.fillAnswer();
+                } else {
+                    UIManager.log('自动提交已关闭，请手动点击填入答案', 'info');
+                }
+
+                return answer;
+            } finally {
+                this.busy = false;
+                UIManager.setAnswerButtonEnabled(true);
+            }
         },
 
         wait(ms) {
@@ -1603,43 +1801,58 @@
         },
 
         async fillAnswer() {
-            const question = QuestionAnalyzer.getCurrentQuestion();
-            const answer = this.currentAnswer;
-
-            if (!answer) {
-                UIManager.log('请先生成答案', 'error');
+            // 同一时间只允许一路输入：两路同时逐字敲入会让字符互相交错，代码被敲乱
+            if (this.typing) {
+                UIManager.log('答案正在输入中，已忽略重复触发（避免字符交错）', 'warn');
                 return false;
             }
-
-            UIManager.updateStatus('正在填入答案...', 'waiting');
-
+            this.typing = true;
             try {
-                switch (question.type) {
-                    case 'choice':
-                        await this.fillChoice(answer, question.options);
-                        break;
-                    case 'judge':
-                        await this.fillJudge(answer);
-                        break;
-                    case 'fill':
-                        await this.fillFill(answer, question.inputs);
-                        break;
-                    case 'program_fill':
-                        await this.fillProgramFill(answer, question.inputs);
-                        break;
-                    case 'function':
-                    case 'programming':
-                        await this.fillCode(answer);
-                        break;
+                const question = QuestionAnalyzer.getCurrentQuestion();
+                const answer = this.currentAnswer;
+
+                if (!answer) {
+                    UIManager.log('请先生成答案', 'error');
+                    return false;
                 }
 
-                UIManager.log('答案已填入', 'info');
-                UIManager.updateStatus('答案填入完成', 'ready');
-                return true;
-            } catch (error) {
-                UIManager.log('填入答案失败: ' + error.message, 'error');
-                UIManager.updateStatus('填入失败', 'error');
-                return false;
+                UIManager.updateStatus('正在填入答案...', 'waiting');
+
+                // 拟人模式：开始动手前稍作停顿，像人看完答案再操作
+                if (Human.enabled()) await Human.pause(450);
+
+                try {
+                    switch (question.type) {
+                        case 'choice':
+                            await this.fillChoice(answer, question.options);
+                            break;
+                        case 'judge':
+                            await this.fillJudge(answer);
+                            break;
+                        case 'fill':
+                            await this.fillFill(answer, question.inputs);
+                            break;
+                        case 'program_fill':
+                            await this.fillProgramFill(answer, question.inputs);
+                            break;
+                        case 'function':
+                        case 'programming':
+                            await this.fillCode(answer);
+                            break;
+                    }
+
+                    UIManager.log('答案已填入', 'info');
+                    UIManager.updateStatus('答案填入完成', 'ready');
+                    return true;
+                } catch (error) {
+                    // 「停止」中断需要原样向上抛出，不能吞掉后继续提交/跳题
+                    if (error && error.name === 'StopError') throw error;
+                    UIManager.log('填入答案失败: ' + error.message, 'error');
+                    UIManager.updateStatus('填入失败', 'error');
+                    return false;
+                }
+            } finally {
+                this.typing = false;
             }
         },
 
@@ -1851,6 +2064,7 @@
                 const answer = answers[i];
 
                 if (input && answer) {
+                    const text = String(answer);
                     // 1. 滚动到视图并强制获取焦点
                     input.scrollIntoView({ behavior: 'smooth', block: 'center' });
                     input.focus();
@@ -1858,31 +2072,44 @@
                     // 2. 选中当前输入框里的所有内容
                     input.select();
 
-                    // 3. 模拟用户的物理打字操作
-                    const inserted = document.execCommand('insertText', false, answer);
+                    if (Human.enabled()) {
+                        // 拟人模式：逐字敲入，字间随机停顿；换行/标点处自然放慢
+                        await Human.pause(500);
+                        await Human.typeIntoInput(input, text);
+                        await Human.pause(400);
+                    } else {
+                        // 3. 模拟用户的物理打字操作
+                        const inserted = document.execCommand('insertText', false, text);
 
-                    // 4. 回退到完善版的底层注入
-                    if (!inserted) {
-                        // 动态判断是 input 还是 textarea
-                        const proto = input.tagName.toLowerCase() === 'textarea' ?
-                            window.HTMLTextAreaElement.prototype :
-                            window.HTMLInputElement.prototype;
+                        // 4. 回退到完善版的底层注入
+                        if (!inserted) {
+                            // 动态判断是 input 还是 textarea
+                            const proto = input.tagName.toLowerCase() === 'textarea' ?
+                                window.HTMLTextAreaElement.prototype :
+                                window.HTMLInputElement.prototype;
 
-                        const nativeInputValueSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+                            const nativeInputValueSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
 
-                        if (nativeInputValueSetter) {
-                            nativeInputValueSetter.call(input, answer);
-                        } else {
-                            input.value = answer;
+                            if (nativeInputValueSetter) {
+                                nativeInputValueSetter.call(input, text);
+                            } else {
+                                input.value = text;
+                            }
+
+                            // 只派发最核心的 input 事件，去掉 blur，防止过早触发框架的失焦校验
+                            input.dispatchEvent(new Event('input', { bubbles: true }));
+                            input.dispatchEvent(new Event('change', { bubbles: true }));
+                            input.blur();
+                            input.dispatchEvent(new Event('focusout', { bubbles: true }));
                         }
-
-                        // 只派发最核心的 input 事件，去掉 blur，防止过早触发框架的失焦校验                        input.dispatchEvent(new Event('input', { bubbles: true }));
-                        input.dispatchEvent(new Event('change', { bubbles: true }));
-                        input.blur();
-                        input.dispatchEvent(new Event('focusout', { bubbles: true }));
                     }
 
                     filledCount++;
+
+                    // 拟人模式：多个空之间留出切换输入框的停顿
+                    if (Human.enabled() && i < Math.min(answers.length, inputElements.length) - 1) {
+                        await Human.pause(700);
+                    }
                 }
             }
 
@@ -1908,12 +2135,31 @@
                     if (monacoInstance && monacoInstance.editor) {
                         const editors = monacoInstance.editor.getEditors();
                         if (editors.length > 0) {
-                            editors[0].setValue(code);
-                            UIManager.log('代码已填入 Monaco 编辑器', 'info');
+                            const editor = editors[0];
+                            if (Human.enabled()) {
+                                editor.setValue('');
+                                editor.focus();
+                                await Human.pause(500);
+                                for (const chunk of Human.splitChunks(code)) {
+                                    try {
+                                        editor.trigger('keyboard', 'type', { text: chunk });
+                                    } catch (e) {
+                                        editor.setValue(editor.getValue() + chunk);
+                                    }
+                                    await Human.sleep(Human.chunkDelay(chunk, 0.65));
+                                }
+                                if (editor.getValue() !== code) editor.setValue(code);
+                                try { editor.setPosition(editor.getModel().getFullModelRange().getEndPosition()); } catch (e) {}
+                                UIManager.log('代码已逐字敲入 Monaco 编辑器', 'info');
+                            } else {
+                                editor.setValue(code);
+                                UIManager.log('代码已填入 Monaco 编辑器', 'info');
+                            }
                             return;
                         }
                     }
                 } catch (e) {
+                    if (e && e.name === 'StopError') throw e;
                     UIManager.log('Monaco 编辑器操作失败: ' + e.message, 'warn');
                 }
             }
@@ -1924,11 +2170,29 @@
                 try {
                     const editor = unsafeWindow.ace.edit(aceEditor);
                     if (editor && editor.setValue) {
-                        editor.setValue(code, -1); // -1 表示移动到开头
-                        UIManager.log('代码已填入 ACE 编辑器', 'info');
+                        if (Human.enabled()) {
+                            editor.setValue('', -1);
+                            editor.focus();
+                            await Human.pause(400);
+                            for (const chunk of Human.splitChunks(code)) {
+                                try {
+                                    editor.insert(chunk);
+                                } catch (e) {
+                                    editor.setValue(editor.getValue() + chunk, -1);
+                                }
+                                await Human.sleep(Human.chunkDelay(chunk, 0.65));
+                            }
+                            if (editor.getValue() !== code) editor.setValue(code, -1);
+                            if (editor.navigateFileEnd) editor.navigateFileEnd();
+                            UIManager.log('代码已逐字敲入 ACE 编辑器', 'info');
+                        } else {
+                            editor.setValue(code, -1); // -1 表示移动到开头
+                            UIManager.log('代码已填入 ACE 编辑器', 'info');
+                        }
                         return;
                     }
                 } catch (e) {
+                    if (e && e.name === 'StopError') throw e;
                     UIManager.log('ACE 编辑器操作失败: ' + e.message, 'warn');
                 }
             }
@@ -1952,15 +2216,14 @@
                         currentNode = currentNode.parentElement;
                     }
 
+                    let onChangeHook = null;
                     if (fiberKey && currentNode) {
                         let fiber = currentNode[fiberKey];
                         // 向上遍历 Fiber 树，寻找掌管代码编辑器的核心组件
                         while (fiber) {
                             if (fiber.memoizedProps && typeof fiber.memoizedProps.onChange === 'function') {
-                                // 直接调用组件底层的 onChange 钩子，强行写入代码，无视一切防注入拦截
-                                fiber.memoizedProps.onChange(code);
-                                injected = true;
-                                UIManager.log('已通过 React Fiber 钩子强制同步底层状态', 'info');
+                                // 记录组件底层的 onChange 钩子，输入完成后再统一同步状态
+                                onChangeHook = fiber.memoizedProps.onChange;
                                 break;
                             }
                             fiber = fiber.return;
@@ -1974,7 +2237,39 @@
                     selection.removeAllRanges();
                     selection.addRange(range);
 
-                    document.execCommand('insertText', false, code);
+                    if (Human.enabled()) {
+                        // 拟人模式：逐字符敲入（每字一次 insertText，换行/标点自然停顿），不一次性整段写入
+                        await Human.pause(500);
+                        for (const chunk of Human.splitChunks(code)) {
+                            try {
+                                document.execCommand('insertText', false, chunk);
+                            } catch (e) { /* 单块失败不中断，末尾统一校准 */ }
+                            await Human.sleep(Human.chunkDelay(chunk, 0.65));
+                        }
+                        // 敲完后校验：不一致才整段校准（防自动补括号/自动缩进干扰）；多校验几次防止 CM 异步回写覆盖
+                        for (let attempt = 0; attempt < 4; attempt++) {
+                            const domText = (cmContent.textContent || '').replace(/\u200b/g, '');
+                            if (domText === code) break;
+                            const fixRange = document.createRange();
+                            fixRange.selectNodeContents(cmContent);
+                            selection.removeAllRanges();
+                            selection.addRange(fixRange);
+                            try { document.execCommand('insertText', false, code); } catch (e) {}
+                            await Human.sleep(220);
+                        }
+                        if ((cmContent.textContent || '').replace(/\u200b/g, '') !== code) {
+                            UIManager.log('CodeMirror 6 内容与目标代码仍有差异，请检查后再提交', 'warn');
+                        }
+                    } else {
+                        document.execCommand('insertText', false, code);
+                    }
+
+                    // 直接调用组件底层的 onChange 钩子，强行写入代码，无视一切防注入拦截
+                    if (onChangeHook) {
+                        onChangeHook(code);
+                        injected = true;
+                        UIManager.log('已通过 React Fiber 钩子强制同步底层状态', 'info');
+                    }
 
                     // 派发基础输入事件
                     cmContent.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
@@ -1984,20 +2279,36 @@
                     selection.removeAllRanges();
                     cmContent.blur();
 
-                    UIManager.log('代码填入与状态同步完毕', 'info');
+                    UIManager.log(Human.enabled() ? '代码已逐字敲入并同步状态' : '代码填入与状态同步完毕', 'info');
                     return;
                 } catch (e) {
+                    if (e && e.name === 'StopError') throw e;
                     UIManager.log('CodeMirror 6 高级注入异常: ' + e.message, 'warn');
                 }
             } else if (cm5Editor && typeof unsafeWindow !== 'undefined' && unsafeWindow.CodeMirror) {
                 try {
                     const cm = cm5Editor.CodeMirror;
                     if (cm && cm.setValue) {
-                        cm.setValue(code);
-                        UIManager.log('代码已填入 CodeMirror 5 编辑器', 'info');
+                        if (Human.enabled()) {
+                            cm.setValue('');
+                            cm.focus();
+                            await Human.pause(400);
+                            let typed = '';
+                            for (const chunk of Human.splitChunks(code)) {
+                                typed += chunk;
+                                cm.setValue(typed);
+                                await Human.sleep(Human.chunkDelay(chunk, 0.65));
+                            }
+                            if (cm.getValue() !== code) cm.setValue(code);
+                            UIManager.log('代码已逐字敲入 CodeMirror 5 编辑器', 'info');
+                        } else {
+                            cm.setValue(code);
+                            UIManager.log('代码已填入 CodeMirror 5 编辑器', 'info');
+                        }
                         return;
                     }
                 } catch (e) {
+                    if (e && e.name === 'StopError') throw e;
                     UIManager.log('CodeMirror 5 编辑器操作失败: ' + e.message, 'warn');
                 }
             }
@@ -2016,7 +2327,18 @@
             for (const selector of textareaSelectors) {
                 const textarea = document.querySelector(selector);
                 if (textarea) {
-                    this.forceReactSync(textarea, code);
+                    if (Human.enabled()) {
+                        textarea.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        textarea.focus();
+                        textarea.select();
+                        await Human.pause(350);
+                        await Human.typeIntoInput(textarea, code, 0.65);
+                        textarea.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+                        textarea.blur();
+                        textarea.dispatchEvent(new Event('focusout', { bubbles: true, composed: true }));
+                    } else {
+                        this.forceReactSync(textarea, code);
+                    }
                     UIManager.log('代码已填入 textarea', 'info');
                     return;
                 }
@@ -2032,9 +2354,19 @@
             for (const selector of editableSelectors) {
                 const editable = document.querySelector(selector);
                 if (editable) {
-                    editable.textContent = code;
-                    editable.dispatchEvent(new Event('input', { bubbles: true }));
                     editable.focus();
+                    if (Human.enabled()) {
+                        editable.textContent = '';
+                        await Human.pause(350);
+                        for (const chunk of Human.splitChunks(code)) {
+                            try { document.execCommand('insertText', false, chunk); } catch (e) {}
+                            await Human.sleep(Human.chunkDelay(chunk, 0.65));
+                        }
+                        if (editable.textContent !== code) editable.textContent = code;
+                    } else {
+                        editable.textContent = code;
+                    }
+                    editable.dispatchEvent(new Event('input', { bubbles: true }));
                     UIManager.log('代码已填入 contenteditable', 'info');
                     return;
                 }
@@ -2069,6 +2401,10 @@
 
         async start() {
             if (this.isRunning) return;
+            if (AnswerManager.busy || AnswerManager.typing) {
+                UIManager.log('「一键答题」正在执行，请等待完成后再开始自动答题', 'warn');
+                return;
+            }
 
             const config = Config.getAll();
             if (!config.baseURL || !config.apiKey || !config.model) {
@@ -2077,91 +2413,140 @@
                 return;
             }
 
+            const token = RunCtl.begin();
             this.isRunning = true;
             this.shouldStop = false;
             UIManager.setAutoButtons(true);
             UIManager.updateAutoStatus(true);
             UIManager.log('开始自动答题...', 'info');
 
-            while (this.isRunning && !this.shouldStop) {
-                try {
-                    // 1. 分析题目
-                    UIManager.log('正在分析当前题目...', 'info');
-                    const question = QuestionAnalyzer.analyze();
-                    if (!question) {
-                        UIManager.log('未检测到题目，停止自动答题', 'warn');
-                        break;
-                    }
-
-                    // 2. 生成答案
-                    UIManager.log('正在生成答案...', 'info');
-                    const answer = await AnswerManager.generateAnswer();
-                    let success = false;
-
-                    if (answer) {
-                        await this.wait(config.delay);
-
-                        // 3. 填入答案
-                        UIManager.log('正在填入答案...', 'info');
-                        const filled = await AnswerManager.fillAnswer();
-
-                        if (filled) {
-                            success = true;
-                            // 4. 提交答案
-                            if (config.autoSubmit) {
-                                await this.wait(config.submitDelay);
-                                UIManager.log('正在提交当前答案...', 'info');
-                                await this.submitOnly();
-                            } else {
-                                UIManager.log('自动提交已关闭，已跳过提交步骤。', 'info');
-                            }
-                        } else {
-                            UIManager.log('填入答案失败，将尝试直接跳过本题', 'error');
-                        }
-                    } else {
-                        UIManager.log('生成答案失败，将尝试直接跳过本题', 'error');
-                    }
-
-                    // 5. 跳转下一题
-                    if (config.autoNext) {
-                        UIManager.log('准备跳转下一题...', 'info');
-                        const hasNext = await this.nextOnly();
-                        if (!hasNext) {
-                            UIManager.log('未找到下一题，自动答题完成！', 'info');
-                            UIManager.showNotification('自动答题完成！', 'success');
+            try {
+                while (this.isRunning && !this.shouldStop && !RunCtl.isCancelled(token)) {
+                    try {
+                        // 1. 分析题目
+                        UIManager.log('正在分析当前题目...', 'info');
+                        const question = QuestionAnalyzer.analyze();
+                        if (!question) {
+                            UIManager.log('未检测到题目，停止自动答题', 'warn');
                             break;
                         }
-                        // 等待新页面加载
-                        await this.wait(2000);
-                    } else {
-                        UIManager.log('自动跳转下一题已关闭，流程结束。', 'info');
-                        break; // 只要不自动跳转，单次任务结束，中止循环
-                    }
 
-                } catch (error) {
-                    UIManager.log('自动答题异常: ' + error.message, 'error');
-                    // 发生严重异常时，放弃 continue，尝试强制跳转下一题以逃离死循环点
-                    const currentConfig = Config.getAll();
-                    if (currentConfig.autoNext) {
-                        UIManager.log('尝试跳过报错题目...', 'info');
-                        const hasNext = await this.nextOnly();
-                        if (!hasNext) break;
-                        await this.wait(2000);
-                    } else {
-                        break;
+                        // 2. 生成答案
+                        UIManager.log('正在生成答案...', 'info');
+                        const answer = await AnswerManager.generateAnswer();
+                        RunCtl.check(token);
+                        let success = false;
+
+                        if (answer) {
+                            if (Human.enabled()) {
+                                const d = Math.round(config.delay * (0.9 + Math.random() * 0.7));
+                                UIManager.log(`随机等待 ${d}ms 后开始输入...`, 'info');
+                                await this.wait(d);
+                            } else {
+                                await this.wait(config.delay);
+                            }
+                            RunCtl.check(token);
+
+                            // 3. 填入答案
+                            UIManager.log('正在填入答案...', 'info');
+                            const filled = await AnswerManager.fillAnswer();
+                            RunCtl.check(token);
+
+                            if (filled) {
+                                success = true;
+                                // 4. 提交答案
+                                if (config.autoSubmit) {
+                                    if (Human.enabled()) {
+                                        const sd = Math.round(config.submitDelay * (0.9 + Math.random() * 0.7));
+                                        UIManager.log(`随机等待 ${sd}ms 后提交...`, 'info');
+                                        await this.wait(sd);
+                                    } else {
+                                        await this.wait(config.submitDelay);
+                                    }
+                                    RunCtl.check(token);
+                                    UIManager.log('正在提交当前答案...', 'info');
+                                    await this.submitOnly();
+                                    RunCtl.check(token);
+                                } else {
+                                    UIManager.log('自动提交已关闭，已跳过提交步骤。', 'info');
+                                }
+                            } else {
+                                UIManager.log('填入答案失败，将尝试直接跳过本题', 'error');
+                            }
+                        } else {
+                            UIManager.log('生成答案失败，将尝试直接跳过本题', 'error');
+                        }
+
+                        // 5. 跳转下一题
+                        if (config.autoNext) {
+                            UIManager.log('准备跳转下一题...', 'info');
+                            RunCtl.check(token);
+                            const hasNext = await this.nextOnly();
+                            if (!hasNext) {
+                                UIManager.log('未找到下一题，自动答题完成！', 'info');
+                                UIManager.showNotification('自动答题完成！', 'success');
+                                break;
+                            }
+                            // 等待新页面加载
+                            await this.wait(2000);
+                        } else {
+                            UIManager.log('自动跳转下一题已关闭，流程结束。', 'info');
+                            break; // 只要不自动跳转，单次任务结束，中止循环
+                        }
+
+                    } catch (error) {
+                        // 「停止」中断：直接结束整个循环，不报错、不跳题
+                        if (error && error.name === 'StopError') throw error;
+
+                        UIManager.log('自动答题异常: ' + error.message, 'error');
+                        // 发生严重异常时，放弃 continue，尝试强制跳转下一题以逃离死循环点
+                        const currentConfig = Config.getAll();
+                        if (currentConfig.autoNext) {
+                            UIManager.log('尝试跳过报错题目...', 'info');
+                            const hasNext = await this.nextOnly();
+                            if (!hasNext) break;
+                            await this.wait(2000);
+                        } else {
+                            break;
+                        }
                     }
                 }
+            } catch (error) {
+                if (!error || error.name !== 'StopError') {
+                    UIManager.log('自动答题异常终止: ' + (error && error.message), 'error');
+                }
+                // StopError：用户已点「停止」，stop() 里已重置按钮与状态，这里只需要安静退出
+            } finally {
+                // 只有本次运行仍是“当前有效运行”才做收尾；若用户点了「停止」，UI 已由 stop() 处理
+                if (RunCtl.token === token) {
+                    RunCtl.end();
+                    this.isRunning = false;
+                    this.shouldStop = false;
+                    UIManager.setAutoButtons(false);
+                    UIManager.updateAutoStatus(false);
+                    UIManager.hideProgress();
+                    UIManager.log('自动答题流程已结束', 'info');
+                }
             }
-
-            this.stop();
         },
 
         stop() {
+            const wasActive = this.isRunning || RunCtl.token !== 0;
+            if (!wasActive) {
+                UIManager.log('当前没有正在运行的自动答题', 'info');
+                return;
+            }
+            // 先掐断控制权（正在睡眠的等待、逐字输入循环会在 40ms 内抛出 StopError 退出）
+            RunCtl.cancel();
             this.isRunning = false;
             this.shouldStop = true;
+            // 再中止正在等待响应的大模型请求，避免“点了停止还要等接口返回”
+            try { APIManager.abortActive(); } catch (e) { /* 忽略 */ }
             UIManager.setAutoButtons(false);
             UIManager.updateAutoStatus(false);
-            UIManager.log('自动答题已停止', 'info');
+            UIManager.hideProgress();
+            UIManager.updateStatus('已停止', 'ready');
+            UIManager.log('已停止自动答题（当前输入/等待已中断）', 'info');
         },
 
         async submitOnly() {
@@ -2286,8 +2671,9 @@
             return false;
         },
 
-        wait(ms) {
-            return new Promise(resolve => setTimeout(resolve, ms));
+        // 可中断等待：自动答题流程中点击「停止」会立即中断
+        async wait(ms) {
+            await Human.sleep(ms);
         }
     };
 
