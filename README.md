@@ -1,7 +1,7 @@
 # PTA 智能答题助手 (PTA Intelligent Exam Assistant)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![Version](https://img.shields.io/badge/Version-1.0.1-blueviolet.svg)](#)
+[![Version](https://img.shields.io/badge/Version-1.0.6-blueviolet.svg)](#)
 
 这是一个专为 PTA (拼题A) 平台研发的**全自动、智能化、自适应**答题插件。它基于原生 JavaScript 编写，完美绕过沙盒环境并无缝对接主流 React 底层框架，支持各种大语言模型，帮助你高效、自动化地完成 PTA 平台上的各类题型。
 
@@ -61,7 +61,7 @@
 
 ### 2. 一键安装
 点击下方链接，油猴插件将自动捕获并提示安装最新版本（由于使用了标准 `.user.js` 后缀，点击后将直接唤醒油猴安装面板）：
-👉 [**点击此处安装最新版脚本**](https://raw.githubusercontent.com/nujzy/pta-auto-anwser/main/auto-anwser.user.js)
+👉 [**点击此处安装最新版脚本**](https://raw.githubusercontent.com/studentzr/PTA-/main/auto-anwser.user.js)
 
 ### 3. 使用步骤
 1. 打开进入任意 [PTA 题目页面](https://pintia.cn/)。
